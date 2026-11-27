@@ -13,6 +13,7 @@
 | OPS-003 | HK CBP 启动依赖：固定 `api.aa2.dev` 到 `/etc/hosts`，并在 mosdns 启动前由 systemd 服务补齐 | 已完成，线上生效 | `/usr/local/sbin/mosdns-bootstrap-hosts`、`mosdns-bootstrap-hosts.service`（enabled）；`/etc/hosts` 含 `104.21.27.123`/`172.67.142.149` |
 | CBP-005 | CBP raw ICMP 启动窗口 10s 超时导致 ICMP 永久被丢弃；改为 30s 打开 + 15s 失败重试 | 已完成并部署；当前 gost 出口不使用 CBP raw | 线上 `dev/v4.0.0-14-gaea9390`，sha256 `9e6db65c4fad94875aef7797cc5b0452b97b93c3ba3a89cf16dbd1fc58767c48`；两个 outlet 日志 `tun icmp: cbp raw tunnel ready`；fakeip ping 3/3 回包，未再出现 `dropping echo`；设计文档第 33 节 |
 | OPS-004 | VyOS SG/HK 两个出口均切回 gost，保留 CBP provider 配置供以后切回 | 已完成，线上生效 | `egress_sg=gost://11.10.10.31:1080`、`egress_hk=gost://11.10.10.13:1080`；备份 `/etc/mosdns/config.yaml.bak.20261124T1331Z`；`mosdns` active、`NRestarts=0`；103 条 gost ESTAB；设计文档第 34 节 |
+| OPS-005 | VyOS 加内存条（4 核 / 8GB）后放宽 runtime 与 self_guard 阈值：`memory_limit` 384MiB→1GiB、`gc_percent` 50→70、`scavenge_interval` 3m→5m、`guard_cpu_percent` 80→85、`guard_mem_percent` 80→90；`maxprocs` 保持 2 | 已确认参数并本地启动验证，线上待执行 | 本地 `runtime configured` 日志：`gc_percent=70`、`memory_limit_bytes=1073741824`、`scavenge_interval=5m0s`；线上现状 `free -m` 7846MB、`MemoryCurrent` 275599360B；文档 `docs/perf-tuning.cn.md` 第三/三之二节 |
 | DOC-001 | 代码、配置变更同步到 `docs/design/cbp_proxy_provider.md` | 已完成 | 第 34 节 |
 
 约束：

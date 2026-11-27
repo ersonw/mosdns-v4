@@ -42,15 +42,27 @@ runtime:
 `runtime memory`（heap/sys/goroutines）再 `FreeOSMemory()`，所以内存是缓慢爬升还是
 锯齿状回收，日志里能直接看出来。
 
-VyOS（2 核 / 1~2GB 内存的常见配置）建议：
+VyOS 建议按机器规格分两档（实测 RSS 常驻 250~300MB，`memory_limit` 留 2~3 倍余量即可，
+再往上只是少几次 GC，不会真的用到）：
 
 ```yaml
+# 4 核 / 1~2GB 内存（小内存机，宁可让 GC 勤一点）
 runtime:
   maxprocs: 2
   gc_percent: 50
   memory_limit: 384MiB
   scavenge_interval: 10m
+
+# 4 核 / 8GB 内存（加过内存条后的配置，放宽一档）
+runtime:
+  maxprocs: 2
+  gc_percent: 70
+  memory_limit: 1GiB
+  scavenge_interval: 5m
 ```
+
+`memory_limit` 的作用是软上限：不到它不触发紧急 GC，到了就压缩堆。加内存后只放宽它和
+`gc_percent`，`maxprocs` 保持不动——核数没变，提高并行度只会把 GC 和调度开销一起抬上去。
 
 `maxprocs` 别超过转发面实际能分到的核；DNS 是 IO 密集，核多反而增加 GC 和调度开销。
 
@@ -84,18 +96,25 @@ runtime:
 启动基线的 4 倍（且不低于 512）时打 `self guard: goroutine growth` 告警，把泄漏暴露在日志里，
 而不是等它把机器拖死。真要清理泄露的 goroutine，只能靠修代码或重启进程。
 
-同一套参数在 VyOS 上的完整建议：
+同一套参数在 VyOS 上的完整建议（4 核 / 8GB）：
 
 ```yaml
 runtime:
   maxprocs: 2
-  gc_percent: 50
-  memory_limit: 384MiB
-  scavenge_interval: 10m
+  gc_percent: 70
+  memory_limit: 1GiB
+  scavenge_interval: 5m
   self_guard: true
-  guard_cpu_percent: 90
+  guard_cpu_percent: 85
   guard_mem_percent: 90
 ```
+
+`guard_mem_percent` 是占「整机内存」的比例，8GB 上 90% ≈ 7GB，实际兜底的是 `memory_limit`；
+把这两档同时放宽，才不会出现「内存才用 260MB、guard 却天天报」的情况。CPU 档从 80 提到 85，
+是把降档留给真正的满载，而不是高峰时的一次抖动。
+
+**注意**：`self guard: goroutine growth` 与内存无关，它只是「超过启动基线 4 倍且高于 512」的
+上报阈值，600~900 个 goroutine 在 8GB 机器上完全正常，属于噪声，不影响任何行为。
 
 `self_guard` 只在 Linux 上生效（依赖 `/proc`）；其他平台启动时会打一条
 `self guard disabled: process accounting requires linux /proc`，不影响服务。
