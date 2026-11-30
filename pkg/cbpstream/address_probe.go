@@ -34,16 +34,13 @@ func icmpLatency(ctx context.Context, address string, timeout time.Duration) (ti
 	if err != nil {
 		return 0, err
 	}
-	network, listen, protocol := "udp4", "0.0.0.0", 1
+	network, listen, rawNetwork, protocol := "udp4", "0.0.0.0", "ip4:icmp", 1
 	var echoType, replyType icmp.Type = ipv4.ICMPTypeEcho, ipv4.ICMPTypeEchoReply
 	if ipaddr.IP.To4() == nil {
-		network, listen, protocol = "udp6", "::", 58
+		network, listen, rawNetwork, protocol = "udp6", "::", "ip6:ipv6-icmp", 58
 		echoType, replyType = ipv6.ICMPTypeEchoRequest, ipv6.ICMPTypeEchoReply
 	}
-	// A ping socket ("udp4"/"udp6") needs SO_MARK style privileges only for
-	// non-root users; mosdns runs as root on VyOS. A failure here is not fatal,
-	// the caller keeps the advertised order.
-	conn, err := icmp.ListenPacket(network, listen)
+	conn, raw, err := openICMP(network, listen, rawNetwork)
 	if err != nil {
 		return 0, err
 	}
@@ -64,7 +61,12 @@ func icmpLatency(ctx context.Context, address string, timeout time.Duration) (ti
 		return 0, err
 	}
 	start := time.Now()
-	if _, err := conn.WriteTo(payload, &net.UDPAddr{IP: ipaddr.IP, Zone: ipaddr.Zone}); err != nil {
+	if raw {
+		// A raw socket address is a plain IP, not a UDP endpoint.
+		if _, err := conn.WriteTo(payload, &net.IPAddr{IP: ipaddr.IP, Zone: ipaddr.Zone}); err != nil {
+			return 0, err
+		}
+	} else if _, err := conn.WriteTo(payload, &net.UDPAddr{IP: ipaddr.IP, Zone: ipaddr.Zone}); err != nil {
 		return 0, err
 	}
 	for {
@@ -78,7 +80,8 @@ func icmpLatency(ctx context.Context, address string, timeout time.Duration) (ti
 		}
 		// The socket is unconnected, so a router or a neighbouring probe can
 		// answer with a matching id/seq. Only the probed host counts.
-		if peer, ok := from.(*net.UDPAddr); !ok || !peer.IP.Equal(ipaddr.IP) {
+		peer, ok := addrIP(from)
+		if !ok || !peer.Equal(ipaddr.IP) {
 			continue
 		}
 		parsed, err := icmp.ParseMessage(protocol, buffer[:n])
@@ -90,6 +93,32 @@ func icmpLatency(ctx context.Context, address string, timeout time.Duration) (ti
 			continue
 		}
 		return time.Since(start), nil
+	}
+}
+
+// openICMP opens an ICMP echo socket. The unprivileged ping socket is tried
+// first; VyOS ships net.ipv4.ping_group_range = "1 0", which denies it even to
+// root, so the raw socket is the path that actually works there. Raw needs
+// CAP_NET_RAW, which mosdns holds for its TUN/nft data plane.
+func openICMP(network, listen, rawNetwork string) (*icmp.PacketConn, bool, error) {
+	if conn, err := icmp.ListenPacket(network, listen); err == nil {
+		return conn, false, nil
+	}
+	conn, err := icmp.ListenPacket(rawNetwork, listen)
+	if err != nil {
+		return nil, false, err
+	}
+	return conn, true, nil
+}
+
+func addrIP(from net.Addr) (net.IP, bool) {
+	switch peer := from.(type) {
+	case *net.UDPAddr:
+		return peer.IP, true
+	case *net.IPAddr:
+		return peer.IP, true
+	default:
+		return nil, false
 	}
 }
 

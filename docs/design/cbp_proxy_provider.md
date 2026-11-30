@@ -1519,3 +1519,23 @@ RTT 选，节点不需要改配置、也不需要重启，换 mosdns 二进制�
 确认六候选最坏 13.5s 会被 8s 预算截断；`TestDataPlaneDialsRankedAddress` 用一个真实 QUIC
 数据面服务端加一个不可达候选（`data_addresses=[10.255.255.1:8443, 127.0.0.1:<port>]`），
 断言客户端跳过不可达那条、连上可达那条并在 `DataEndpoint()` 里报告地址与 RTT。
+
+### 36.2 VyOS 上没有 ping socket，探测必须回退 raw（2026-11-30）
+
+第一次上线（`dev/v4.0.0-8-g353fef4`）后会话日志是 `data_addr=43.128.119.39:8443`、
+`data_rtt=0s`——排序没起作用。原因是 VyOS 的 `net.ipv4.ping_group_range = 1 0`，
+非特权 ICMP（`icmp.ListenPacket("udp4", ...)`）直接 `socket: permission denied`，即使
+进程有完整 capability 集也一样；于是所有候选都被判为「无响应」，顺序退回广告顺序。
+
+实测（在 VyOS 上跑探针）：
+
+```
+udp4       listen: socket: permission denied
+raw 106.55.27.92 reply from 106.55.27.92 in 29.5ms
+raw 43.128.119.39 reply from 43.128.119.39 in 206.9ms
+```
+
+所以 `openICMP` 现在先试 ping socket，失败就退到 raw（`ip4:icmp` / `ip6:ipv6-icmp`），
+raw 模式下 `WriteTo` 用 `*net.IPAddr` 而不是 `*net.UDPAddr`（用错类型会得到
+`invalid argument`）。mosdns 为 TUN/nft 数据面本来就持有 `CAP_NET_RAW`，这条路可用；
+两者都失败时仍然退回广告顺序，不影响登录。
