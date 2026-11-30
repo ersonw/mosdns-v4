@@ -1567,3 +1567,22 @@ raw 模式下 `WriteTo` 用 `*net.IPAddr` 而不是 `*net.UDPAddr`（用错类�
 - `ss` 里 mosdns 只有两条到 `106.55.27.92:9443` 的控制连接，到
   `11.10.10.13:1080` 的连接数为 0，确认 gost 已不再使用。
 - `mosdns.service` active，`NRestarts=0`。
+
+## 38. 线上 SG/HK 再次切回 gost（2026-12-01）
+
+按要求放弃本轮速度排查，直接把两个出口都切回 gost，只改
+`egress_route.args.proxy`：
+
+- `egress_sg`：`cbp_proxy:cbp_aa2:edge-vyos-sg1` → `gost://11.10.10.31:1080`
+- `egress_hk`：`cbp_proxy:cbp_aa2:edge-vyos-hk1` → `gost://11.10.10.13:1080`
+- 备份：`/etc/mosdns/config.yaml.bak.20261130T170655Z`；diff 只有这两行；`mark`、
+  `nft_table`、`route_table`、`next_hop/next_hop_dev` 未动。
+
+验证：
+
+- 重启后日志不再出现新的 `CBP stream session ready`（最后一条仍是 16:05:45 的旧会话）。
+- `ss` 显示 mosdns 到 `11.10.10.13:1080` 79 条、到 `11.10.10.31:1080` 13 条 ESTAB 连接，
+  没有到 9443 的 CBP 控制连接。
+- `dig ipinfo.io` 的 fakeip 经 gost HK 出口返回 `103.49.60.205` / HK；
+  `www.tiktok.com`（SG 出口）返回 200，1.02s。
+- `mosdns.service` active，`NRestarts=0`。
