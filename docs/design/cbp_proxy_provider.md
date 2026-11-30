@@ -1501,3 +1501,21 @@ QUIC 握手成功的地址就停。节点把自身接口地址排在 forwarded �
 节点日志也印证了转发链路：探针到 `106.55.27.92:8444` 的 QUIC 握手落在 SG 节点上
 （`cbp: data bind read: Application error 0x0 (remote): probe`）。缺的只是客户端愿意按
 RTT 选，节点不需要改配置、也不需要重启，换 mosdns 二进制即可。
+
+### 36.1 拨号阶段的时间预算（2026-11-30）
+
+排序之后还要避免「排在后面的候选把登录时间吃掉」：节点最多广告六个候选，如果每个都用
+`DataDialTimeout`（默认 5s）去等，最坏 30s 才轮到下一个。
+
+- `dataPlaneBudget = 8s`：整个数据面拨号的总预算，外层 ctx deadline 更短时以外层为准。
+- 分层单次超时（`dialAttemptTimeout`）：
+  - 第一名（RTT 最低）：4s，给足握手余量；
+  - 后续 ICMP 有响应的候选：2s，够证明 relay 没有静默丢 QUIC；
+  - ICMP 无响应的候选：1.5s，只用来确认 UDP 端口意外可用的情况；
+  - `cfg.DataDialTimeout` 仍是硬上限，配置得更小会覆盖上面的值。
+- 每次尝试前用剩余预算裁剪超时，预算耗尽即停，返回最后一个错误。
+
+验证：`TestDialAttemptTimeoutTiers` 覆盖四档取值，`TestDataPlaneBudgetCoversAllTiers`
+确认六候选最坏 13.5s 会被 8s 预算截断；`TestDataPlaneDialsRankedAddress` 用一个真实 QUIC
+数据面服务端加一个不可达候选（`data_addresses=[10.255.255.1:8443, 127.0.0.1:<port>]`），
+断言客户端跳过不可达那条、连上可达那条并在 `DataEndpoint()` 里报告地址与 RTT。

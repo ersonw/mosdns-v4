@@ -16,7 +16,18 @@ import (
 
 const (
 	defaultDataDialTimeout = 5 * time.Second
-	dataStreamOpenTimeout  = 10 * time.Second
+	// dataPlaneBudget bounds the whole data-plane dial, not one attempt. The
+	// node advertises up to six candidates and a client that spends the full
+	// per-attempt timeout on each can sit fifteen seconds behind a dead
+	// address; login has to stay well under that.
+	dataPlaneBudget = 8 * time.Second
+	// Tiered per-attempt timeouts: the lowest-RTT candidate gets a generous
+	// window, later ones only need to prove the relay is not silently dropping
+	// QUIC, and an address that ignored ICMP gets the shortest probe.
+	dataDialFirstTimeout  = 4 * time.Second
+	dataDialNextTimeout   = 2 * time.Second
+	dataDialDeadTimeout   = 1500 * time.Millisecond
+	dataStreamOpenTimeout = 10 * time.Second
 )
 
 // dataPlane is the authenticated QUIC connection that carries logical data
@@ -148,9 +159,24 @@ func dialDataPlane(ctx context.Context, cfg Config, ready cbp.SessionReady, addr
 
 	var lastErr error
 	addresses, rrts := rankDataAddresses(ctx, addresses, defaultRankTimeout)
-	for _, address := range addresses {
+	deadline := time.Now().Add(dataPlaneBudget)
+	if outer, ok := ctx.Deadline(); ok && outer.Before(deadline) {
+		deadline = outer
+	}
+	for i, address := range addresses {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			if lastErr == nil {
+				lastErr = fmt.Errorf("cbp: data plane budget %s exhausted", dataPlaneBudget)
+			}
+			break
+		}
+		attempt := dialAttemptTimeout(i, rrts[address], timeout)
+		if attempt > remaining {
+			attempt = remaining
 		}
 		tlsCfg := cfg.TLSConfig.Clone()
 		tlsCfg.NextProtos = []string{cbp.ALPNData}
@@ -165,7 +191,7 @@ func dialDataPlane(ctx context.Context, cfg Config, ready cbp.SessionReady, addr
 		}
 		// A handshake covers UDP reachability and certificate validation;
 		// an address that answers ICMP but filters the QUIC port is skipped.
-		qctx, cancel := context.WithTimeout(ctx, timeout)
+		qctx, cancel := context.WithTimeout(ctx, attempt)
 		qconn, err := quic.DialAddr(qctx, address, tlsCfg, &quic.Config{
 			EnableDatagrams:       true,
 			MaxIdleTimeout:        60 * time.Second,
@@ -201,6 +227,26 @@ func dialDataPlane(ctx context.Context, cfg Config, ready cbp.SessionReady, addr
 		lastErr = errors.New("cbp: no data address available")
 	}
 	return nil, lastErr
+}
+
+// dialAttemptTimeout picks how long one candidate may take. The first shot on
+// the fastest address gets four seconds, later responsive addresses two, and an
+// address that never answered ICMP only gets a short probe to prove the QUIC
+// port is open. A configured DataDialTimeout stays the hard upper bound.
+func dialAttemptTimeout(index int, measured time.Duration, cap time.Duration) time.Duration {
+	var base time.Duration
+	switch {
+	case index == 0:
+		base = dataDialFirstTimeout
+	case measured > 0:
+		base = dataDialNextTimeout
+	default:
+		base = dataDialDeadTimeout
+	}
+	if cap > 0 && base > cap {
+		base = cap
+	}
+	return base
 }
 
 func (p *dataPlane) usable() bool {
