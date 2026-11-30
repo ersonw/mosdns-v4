@@ -1463,17 +1463,20 @@ ready 之前就过期，随后函数直接返回，整个进程不再重试，IC
 ## 36. CBP 数据面地址不是「先到先得」：按 ICMP 时延排序（2026-11-30）
 
 线上 SG 会话的控制面走 `106.55.27.92:9443`（26ms），数据面却连了 `43.128.119.39:8443`
-（204ms 直连）。原因有两层，缺一不可：
+（204ms 直连）。节点侧没有问题：cbpserver 在 15:25:13 和 15:25:34 两次收到 coordinator 的
+UDP forward 下发并 `applied live`：
 
-1. **节点没把转发地址发出来。** `/etc/cbpserver/config.json` 的
-   `node.udp_forwarded` 已写 `165.101.5.22:8444`、`106.55.27.92:8444`（mtime
-   2026-11-30 15:25），但 cbpserver 进程是 2026-11-28 20:51 启动的，启动日志仍是
-   `forwarded=[]`。`SessionReady.data_addresses` 只含节点自身接口地址，客户端根本
-   收不到 8444 候选。
-2. **客户端按广告顺序拨号，没有排序。** `pkg/cbpstream/data.go` 的
-   `dataAddresses()` 把 `ready.DataAddresses` 原样排在前、`cfg.DataAddrs` 与
-   LAN 排后，`dialDataPlane` 取第一个 QUIC 握手成功的地址就停。节点总是先广告自己的
-   公网地址，于是 204ms 的直连永远压过 26ms 的 relay 转发。
+```
+node UDP forward assignment applied live: addresses=[165.101.5.22:8444 106.55.27.92:8444]
+```
+
+15:29:37 建立的会话因此已经带上了这两个候选。问题出在客户端：
+
+**按广告顺序拨号，没有排序。** `pkg/cbpstream/data.go` 的 `dataAddresses()` 把
+`ready.DataAddresses` 原样排在前、`cfg.DataAddrs` 与 LAN 排后，`dialDataPlane` 取第一个
+QUIC 握手成功的地址就停。节点把自身接口地址排在 forwarded 之前，于是 204ms 的直连永远
+压过 26ms 的 relay 转发——8444 根本没有被尝试过（relay 侧 `udp dport 8444` 的 counter
+一直是 0）。
 
 桌面端/服务端 client 的做法不同：`internal/cbp/address_probe.go` 的
 `rankDataCandidates` 对所有候选并发发一个 ICMP echo，按 RTT 升序排，连不上的排到末尾
@@ -1495,5 +1498,6 @@ ready 之前就过期，随后函数直接返回，整个进程不再重试，IC
 | `43.128.119.39:8443`（节点直连） | 握手成功 194ms |
 | `106.55.27.92:8443` | 握手成功 53ms |
 
-也就是说转发链路本身是通的，缺的只是「节点把它广告出来」和「客户端愿意按 RTT 选」。
-上线顺序：先重启 SG 节点 cbpserver 让 `udp_forwarded` 生效，再换 mosdns 二进制。
+节点日志也印证了转发链路：探针到 `106.55.27.92:8444` 的 QUIC 握手落在 SG 节点上
+（`cbp: data bind read: Application error 0x0 (remote): probe`）。缺的只是客户端愿意按
+RTT 选，节点不需要改配置、也不需要重启，换 mosdns 二进制即可。
