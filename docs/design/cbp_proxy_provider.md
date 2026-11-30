@@ -1539,3 +1539,31 @@ raw 43.128.119.39 reply from 43.128.119.39 in 206.9ms
 raw 模式下 `WriteTo` 用 `*net.IPAddr` 而不是 `*net.UDPAddr`（用错类型会得到
 `invalid argument`）。mosdns 为 TUN/nft 数据面本来就持有 `CAP_NET_RAW`，这条路可用；
 两者都失败时仍然退回广告顺序，不影响登录。
+
+## 37. 线上 HK 出口再次切到 CBP（2026-12-01）
+
+按要求把 VyOS `192.168.10.1` 的 HK 出口从 gost 改回 CBP，只改
+`egress_hk.args.proxy`：
+
+- 改动前：`gost://11.10.10.13:1080`
+- 改动后：`cbp_proxy:cbp_aa2:edge-vyos-hk1`
+- 备份：`/etc/mosdns/config.yaml.bak.20261130T160528Z`；diff 只有这一行。
+- `mark=126`、`nft_table=hk_tun`、`route_table=126`、`next_hop/next_hop_dev` 未动。
+
+切换前先处理第 32 节记过的 bootstrap 循环：`mosdns-bootstrap-hosts`（oneshot，
+`Before=mosdns.service`）会往 `/etc/hosts` 补 `api.aa2.dev` 固定 A 记录。本次先
+`systemctl start mosdns-bootstrap-hosts` 确认 `/etc/hosts` 有 2 条记录，再重启
+`mosdns`，没有再出现 `lookup api.aa2.dev ... i/o timeout`。
+
+验证：
+
+- 两个 CBP 会话都建立：HK `4e7b4fa9-85cf-46f5-9e82-872d8fa2fa3e`，SG
+  `61718919-4c09-47b6-a633-45465999cb16`，都 `data_streams_available=true`。
+- HK 数据面 `data_addr=106.55.27.92:8443`、`data_rtt=27.88ms`；SG
+  `data_addr=106.55.27.92:8444`、`data_rtt=27.28ms`——两个 outlet 都落在同一个
+  relay 的两个端口上，不再直连各自节点公网地址。
+- `dig ipinfo.io` → fakeip `198.18.15.146`，经该 fakeip 请求
+  `https://ipinfo.io/json` 返回 `103.49.60.205`、`country=HK`，出口仍是香港。
+- `ss` 里 mosdns 只有两条到 `106.55.27.92:9443` 的控制连接，到
+  `11.10.10.13:1080` 的连接数为 0，确认 gost 已不再使用。
+- `mosdns.service` active，`NRestarts=0`。
