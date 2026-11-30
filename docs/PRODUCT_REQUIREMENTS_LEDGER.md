@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | CBP-001 | CBP 认证失败不能导致整个 mosdns 退出，首次数据拨号再重试 AUTH | 已完成，本地提交 `e9340f1` | `pkg/egress/ErrDeferred`、`plugin/executable/cbp_proxy/manager.go`、`plugin/executable/egress_route/egress_route.go` |
 | CBP-002 | CBP outlet 初始化只注册、不触网；bootstrap、NODE_LIST 和 AUTH 等 DNS listener 启动信号后再异步执行，避免 DNS 自依赖 | 已完成，线上生效 | `coremain.Mosdns.ServersStarted`、`plugin/executable/cbp_proxy/startup.go`；VyOS 日志与 TikTok 200 验证 |
-| OPS-001 | VyOS SG 出口从 gost 切换为 `cbp_proxy:cbp_aa2:edge-vyos-sg1`；2026-11-24 已回退 gost | 已回退为 `gost://11.10.10.31:1080` | `/etc/mosdns/config.yaml` 的 `egress_sg`；TikTok 经 fakeip 返回 200；`ss` 到 `11.10.10.31:1080` |
+| OPS-001 | VyOS SG 出口从 gost 切换为 `cbp_proxy:cbp_aa2:edge-vyos-sg1`；2026-11-24 回退 gost，2026-11-30 再次切回 CBP | 当前为 `cbp_proxy:cbp_aa2:edge-vyos-sg1`（见 OPS-006） | `/etc/mosdns/config.yaml` 的 `egress_sg`；TikTok 经 fakeip 返回 200；`ss` 到 `11.10.10.31:1080` |
 | CBP-003 | CBP raw ICMP/traceroute 不得在登录完成前打开失败后永久关闭；SNI bypass 必须在真实 relay host 登录后补齐 | 已完成，线上生效 | `fakeip_tiktok` 日志 `tun icmp: cbp raw tunnel ready`；`sni_route` 日志 `proxy bypass added to nft set` |
 | CBP-004 | 对齐服务端 `81c5c20` 的 opt-in QUIC data stream：`SessionReady.data_streams`、`DATA_STREAM_OPEN/ACK`、`OpenStreamAuto` 和控制流回退 | 已完成；当前两个出口已切回 gost，CBP 未启用 | 线上 `dev/v4.0.0-9-g67c8806`，sha256 `f349d66c7e57509668403b31cd21ee4ced506688c8eb12c9ccae4107d22e3d4c`；`proxy_provides.cbp_aa2.data_streams: true`；SG/HK 两路登录均 `data_streams_supported=true`、`enabled=true`、`available=true`；HK 节点 health `data_streams` 活跃、`ipinfo.io` 返回 HK；设计文档第 31/32 节 |
 | OPS-002 | VyOS HK 出口从 gost 切换为 `cbp_proxy:cbp_aa2:edge-vyos-hk1`；2026-11-24 已回退 gost | 已回退为 `gost://11.10.10.13:1080` | `/etc/mosdns/config.yaml` 的 `egress_hk`；`ipinfo.io` 经 fakeip 返回 `103.49.60.205`、HK；`ss` 到 `11.10.10.13:1080` |
@@ -14,6 +14,7 @@
 | CBP-005 | CBP raw ICMP 启动窗口 10s 超时导致 ICMP 永久被丢弃；改为 30s 打开 + 15s 失败重试 | 已完成并部署；当前 gost 出口不使用 CBP raw | 线上 `dev/v4.0.0-14-gaea9390`，sha256 `9e6db65c4fad94875aef7797cc5b0452b97b93c3ba3a89cf16dbd1fc58767c48`；两个 outlet 日志 `tun icmp: cbp raw tunnel ready`；fakeip ping 3/3 回包，未再出现 `dropping echo`；设计文档第 33 节 |
 | OPS-004 | VyOS SG/HK 两个出口均切回 gost，保留 CBP provider 配置供以后切回 | 已完成，线上生效 | `egress_sg=gost://11.10.10.31:1080`、`egress_hk=gost://11.10.10.13:1080`；备份 `/etc/mosdns/config.yaml.bak.20261124T1331Z`；`mosdns` active、`NRestarts=0`；103 条 gost ESTAB；设计文档第 34 节 |
 | OPS-005 | VyOS 加内存条（4 核 / 8GB）后放宽 runtime 与 self_guard 阈值：`memory_limit` 384MiB→1GiB、`gc_percent` 50→70、`scavenge_interval` 3m→5m、`guard_cpu_percent` 80→85、`guard_mem_percent` 80→90；`maxprocs` 保持 2 | 已确认参数并本地启动验证，线上待执行 | 本地 `runtime configured` 日志：`gc_percent=70`、`memory_limit_bytes=1073741824`、`scavenge_interval=5m0s`；线上现状 `free -m` 7846MB、`MemoryCurrent` 275599360B；文档 `docs/perf-tuning.cn.md` 第三/三之二节 |
+| OPS-006 | 2026-11-30 SG 出口单独切回 CBP `edge-vyos-sg1`，HK 保持 gost | 已完成，线上生效 | `CBP stream session ready`（`data_streams_available=true`、relay `106.55.27.92:9443`）；`ss` 无到 `11.10.10.31:1080` 的连接；TikTok 经 fakeip `198.17.0.62` 返回 200；`ping` 3/3 走 CBP raw；SG 节点 `sessions=1`；备份 `/etc/mosdns/config.yaml.bak.20261130T152922Z`；设计文档第 35 节 |
 | DOC-001 | 代码、配置变更同步到 `docs/design/cbp_proxy_provider.md` | 已完成 | 第 34 节 |
 
 约束：

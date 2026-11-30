@@ -1419,3 +1419,43 @@ ready 之前就过期，随后函数直接返回，整个进程不再重试，IC
 - 当前 gost 出口不提供 CBP raw，ICMP 不再走 CBP raw；`fakeip_nat` 按普通代理
   出口的既有逻辑处理。第 33 节的 CBP raw ICMP 启动修复仍保留在二进制中，切回
   CBP 时才会生效。
+
+## 35. 线上 SG 出口单独切回 CBP（2026-11-30）
+
+用户要求只把 SG 改回 CBP，HK 保持 gost，用来验证「CBP 只承载 TikTok/SG 一条分流」时的
+表现，不必让两个出口同时换协议。
+
+改动（只动 `egress_sg.args.proxy` 一行）：
+
+- `egress_sg`：`gost://11.10.10.31:1080` → `cbp_proxy:cbp_aa2:edge-vyos-sg1`
+- `egress_hk`：保持 `gost://11.10.10.13:1080`
+- `mark`、`nft_table`、`route_table`、`next_hop`、`next_hop_dev` 未改；`proxy_provides.cbp_aa2.data_streams: true` 保持。
+- 改动前备份：`/etc/mosdns/config.yaml.bak.20261130T152922Z`；`diff` 只有第 156 行。
+
+启动与登录：
+
+- `cbp_proxy: provider outlet registered` 后先出现一次
+  `egress_sg: proxy session deferred; keeping the outlet for a later dial`，属设计内行为：
+  outlet 先注册，登录等 DNS listener 起来后再做。
+- 20 秒内完成 `cbp_proxy: CBP stream session ready`，节点 `61718919-4c09-47b6-a633-45465999cb16`
+  （`edge-vyos-sg1`），`relay=true`、`relay_addr=106.55.27.92:9443`，
+  `data_streams_supported/enabled/available=true`，登录耗时 688ms。
+- 随后 `CBP raw control enabled`（`tunnel_ipv4=10.68.1.3`）与
+  `fakeip_tiktok: tun icmp: cbp raw tunnel ready`。
+
+验证：
+
+- `mosdns.service` active，`NRestarts=0`；进程 RSS 167MB。
+- `ss` 到 `:1080` 的连接全部指向 `11.10.10.13`（122 条），**没有**任何到 `11.10.10.31:1080`
+  的连接，说明 SG 确实不再走 gost。
+- `www.tiktok.com` 经 `fakeip_tiktok` 分配 `198.17.0.62`，`curl --resolve` 返回 200，1.57s。
+- `ping 198.17.0.62` 3/3 回包，RTT 85~89ms，走 CBP raw ICMP。
+- 默认 HK 出口仍为 gost：`ipinfo.io` 经 fakeip `198.18.15.146` 返回 `103.49.60.205`、
+  `country=HK`。
+- SG 节点 `/healthz`：`sessions=1`、`session_slots_used=1`、`streams_per_session=1621`，
+  确认流量落在该 CBP 会话上。
+- 启动阶段有三条预期内告警：DNS 未就绪时 `admin_bot` 与 `asn_tun` 的解析失败，
+  以及 `sni_route: resolve proxy host for bypass failed`（`edge-vyos-sg1` 是节点名不是
+  主机名）。登录完成后 `sni_route: proxy bypass resolved after outlet login` 补齐；
+  其中 `106.55.27.92/32` 因与既有区间重叠被 nft 拒绝单独插入（该地址已被现有
+  区间覆盖），不影响分流。
