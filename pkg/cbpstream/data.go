@@ -24,6 +24,8 @@ const (
 // transfer cannot occupy the control writer and delay AUTH/RESOLVE/ACK frames.
 type dataPlane struct {
 	qconn quic.Connection
+	addr  string
+	rtt   time.Duration
 }
 
 type dataStreamTargetError struct {
@@ -145,6 +147,7 @@ func dialDataPlane(ctx context.Context, cfg Config, ready cbp.SessionReady, addr
 	}
 
 	var lastErr error
+	addresses, rrts := rankDataAddresses(ctx, addresses, defaultRankTimeout)
 	for _, address := range addresses {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -192,7 +195,7 @@ func dialDataPlane(ctx context.Context, cfg Config, ready cbp.SessionReady, addr
 			lastErr = fmt.Errorf("%s: send bind: %w", address, err)
 			continue
 		}
-		return &dataPlane{qconn: qconn}, nil
+		return &dataPlane{qconn: qconn, addr: address, rtt: rrts[address]}, nil
 	}
 	if lastErr == nil {
 		lastErr = errors.New("cbp: no data address available")
@@ -297,6 +300,18 @@ func (c *Client) DataStreamsAvailable() bool {
 	c.dataMu.RLock()
 	defer c.dataMu.RUnlock()
 	return c.cfg.UseDataStreams && !c.dataStreamsBroken && c.ready.DataStreams && c.data.usable()
+}
+
+// DataEndpoint reports the QUIC data address that won the latency ranking, plus
+// the ICMP round trip that put it first. A zero RTT means ICMP was unavailable
+// and the address was taken from the advertised order.
+func (c *Client) DataEndpoint() (string, time.Duration) {
+	c.dataMu.RLock()
+	defer c.dataMu.RUnlock()
+	if c.data == nil {
+		return "", 0
+	}
+	return c.data.addr, c.data.rtt
 }
 
 func (c *Client) DataStreamError() error {

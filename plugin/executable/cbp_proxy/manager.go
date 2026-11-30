@@ -360,13 +360,19 @@ func (m *Manager) dialNode(ctx context.Context, state *tagState, node cbpcoord.N
 		return dialer, host, err
 	}
 	ready := client.Ready()
+	// Which data address won matters as much as the session itself: the node
+	// advertises its own interface addresses and the operator's UDP forwards in
+	// one list, and the latency ranking decides between a direct overseas hop
+	// and a relay forward.
+	dataAddr, dataRTT := client.DataEndpoint()
 	state.log.Info("cbp_proxy: CBP stream session ready",
 		zap.String("node", node.ID), zap.String("control", address),
 		zap.Bool("relay", relay), zap.String("relay_addr", relayAddr),
 		zap.Uint64("session_id", ready.SessionID), zap.Duration("elapsed", time.Since(start)),
 		zap.Bool("data_streams_supported", ready.DataStreams),
 		zap.Bool("data_streams_enabled", streamCfg.UseDataStreams),
-		zap.Bool("data_streams_available", client.DataStreamsAvailable()))
+		zap.Bool("data_streams_available", client.DataStreamsAvailable()),
+		zap.String("data_addr", dataAddr), zap.Duration("data_rtt", dataRTT))
 	if err := client.DataStreamError(); err != nil {
 		state.log.Warn("cbp_proxy: CBP QUIC data stream unavailable, using control stream",
 			zap.String("node", node.ID), zap.Error(err))

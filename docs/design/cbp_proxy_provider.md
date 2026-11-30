@@ -1459,3 +1459,41 @@ ready 之前就过期，随后函数直接返回，整个进程不再重试，IC
   主机名）。登录完成后 `sni_route: proxy bypass resolved after outlet login` 补齐；
   其中 `106.55.27.92/32` 因与既有区间重叠被 nft 拒绝单独插入（该地址已被现有
   区间覆盖），不影响分流。
+
+## 36. CBP 数据面地址不是「先到先得」：按 ICMP 时延排序（2026-11-30）
+
+线上 SG 会话的控制面走 `106.55.27.92:9443`（26ms），数据面却连了 `43.128.119.39:8443`
+（204ms 直连）。原因有两层，缺一不可：
+
+1. **节点没把转发地址发出来。** `/etc/cbpserver/config.json` 的
+   `node.udp_forwarded` 已写 `165.101.5.22:8444`、`106.55.27.92:8444`（mtime
+   2026-11-30 15:25），但 cbpserver 进程是 2026-11-28 20:51 启动的，启动日志仍是
+   `forwarded=[]`。`SessionReady.data_addresses` 只含节点自身接口地址，客户端根本
+   收不到 8444 候选。
+2. **客户端按广告顺序拨号，没有排序。** `pkg/cbpstream/data.go` 的
+   `dataAddresses()` 把 `ready.DataAddresses` 原样排在前、`cfg.DataAddrs` 与
+   LAN 排后，`dialDataPlane` 取第一个 QUIC 握手成功的地址就停。节点总是先广告自己的
+   公网地址，于是 204ms 的直连永远压过 26ms 的 relay 转发。
+
+桌面端/服务端 client 的做法不同：`internal/cbp/address_probe.go` 的
+`rankDataCandidates` 对所有候选并发发一个 ICMP echo，按 RTT 升序排，连不上的排到末尾
+做后备。现在 `pkg/cbpstream/address_probe.go` 采用同一策略：
+
+- `rankDataAddresses` / `rankWithProbe`：并发 ICMP 探测，1s 总预算，按 RTT 排序，
+   无响应的候选保留在末尾（ICMP 被过滤但 QUIC 端口可用的情况仍然能连）。
+- 回包必须来自被探测的 IP（socket 未 connect，路由器的 ICMP 或相邻探测可能带相同
+  id/seq 混进来，早先的测试就是被 `192.0.2.1` 的伪回包骗过）。
+- 探测失败（没有 `CAP_NET_RAW` 或 ping socket 不可用）时保留广告顺序，不影响登录。
+- `Client.DataEndpoint()` 暴露胜出的地址与 RTT，`CBP stream session ready` 日志新增
+  `data_addr`、`data_rtt` 两个字段，以后看日志就能知道数据面落在哪条路径。
+
+验证（从 macOS 实测 QUIC 握手，`quic.DialAddr` + ALPN `cbp-data/1`）：
+
+| 地址 | 结果 |
+| --- | --- |
+| `106.55.27.92:8444`（relay 转发） | 握手成功 81ms |
+| `43.128.119.39:8443`（节点直连） | 握手成功 194ms |
+| `106.55.27.92:8443` | 握手成功 53ms |
+
+也就是说转发链路本身是通的，缺的只是「节点把它广告出来」和「客户端愿意按 RTT 选」。
+上线顺序：先重启 SG 节点 cbpserver 让 `udp_forwarded` 生效，再换 mosdns 二进制。
